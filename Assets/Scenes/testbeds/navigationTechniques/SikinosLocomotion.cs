@@ -1,0 +1,572 @@
+using System;
+using TMPro;
+using UnityEngine;
+using UnityEngine.InputSystem;
+using UnityEngine.XR.Interaction.Toolkit.Locomotion;
+
+namespace Sikinos
+{
+    [DisallowMultipleComponent]
+    public sealed class SikinosLocomotion : LocomotionProvider
+    {
+        public enum NavigationMode
+        {
+            FreeTeleport,
+            SlowSteering,
+            AutomaticPath,
+            StopTeleport,
+            StopWalk,
+            RoomScale
+        }
+
+        [Header("Scene and input")]
+        [SerializeField] private SikinosPath path;
+        [SerializeField] private Transform head;
+        [SerializeField] private Transform aimOrigin;
+        [SerializeField] private InputActionReference participantTrigger;
+        [SerializeField] private InputActionReference nextModeButton;
+        [SerializeField] private NavigationMode initialMode = NavigationMode.FreeTeleport;
+        [SerializeField] private NavigationMode[] modeOrder =
+        {
+            NavigationMode.FreeTeleport, NavigationMode.SlowSteering, NavigationMode.AutomaticPath,
+            NavigationMode.StopTeleport, NavigationMode.StopWalk, NavigationMode.RoomScale
+        };
+
+        [Header("Targeting")]
+        [SerializeField] private LayerMask aimLayers;
+        [SerializeField] private LayerMask groundLayers;
+        [SerializeField, Min(0.1f)] private float aimRange = 15f;
+        [SerializeField] private bool limitFreeTeleportToPath = true;
+        [SerializeField] private bool limitSteeringToPath = true;
+        [SerializeField, Min(0.05f)] private float pathHalfWidth = 0.75f;
+        [SerializeField] private bool onlyAllowNextStop = true;
+        [SerializeField, Range(0f, 85f)] private float maxSlope = 30f;
+
+        [Header("Continuous movement")]
+        [SerializeField, Min(0.01f)] private float steeringSpeed = 0.7f;
+        [SerializeField, Min(0.01f)] private float pathSpeed = 0.7f;
+        [SerializeField, Min(0.01f)] private float acceleration = 1f;
+        [SerializeField, Min(0.01f)] private float braking = 1.4f;
+        [SerializeField, Min(0.05f)] private float groundProbeUp = 0.35f;
+        [SerializeField, Min(0.05f)] private float groundProbeDown = 0.6f;
+        [SerializeField, Min(0.05f)] private float maxPathJoinDistance = 1f;
+
+        [Header("Feedback")]
+        [SerializeField] private LineRenderer aimLine;
+        [SerializeField] private Transform validTargetReticle;
+        [SerializeField] private Color validAimColor = Color.green;
+        [SerializeField] private Color invalidAimColor = Color.red;
+        [SerializeField] private TMP_Text debugText;
+        [SerializeField] private AudioSource walkingLoop;
+
+        private const float ArrivalTolerance = 0.015f;
+        private const float MinimumMotion = 0.00005f;
+        private const float BlockedTime = 0.35f;
+        private readonly XROriginMovement movement = new XROriginMovement();
+        private readonly XRBodyGroundPosition teleport = new XRBodyGroundPosition();
+        private DelegateXRBodyTransformation stepTransformation;
+        private InputAction triggerInput;
+        private InputAction modeInput;
+        private bool ownsTriggerInput;
+        private bool ownsModeInput;
+        private bool triggerArmed;
+        private bool hasFocus = true;
+        private bool applicationPaused;
+        private bool stepQueued;
+        private float stepTime;
+
+        private bool steer;
+        private bool teleportPending;
+        private Vector3 teleportDestination;
+        private bool routeStartPending;
+        private int requestedStop;
+        private bool routeMoving;
+        private int destinationStop = -1;
+        private int nextWaypoint;
+        private Vector3 joinPoint;
+        private bool joining;
+        private float speed;
+        private float blockedSeconds;
+
+        public NavigationMode ActiveMode { get; private set; }
+
+        protected override void Awake()
+        {
+            base.Awake();
+            stepTransformation = new DelegateXRBodyTransformation(ApplyStep);
+            ActiveMode = initialMode;
+            if (aimLine != null)
+            {
+                aimLine.useWorldSpace = true;
+                aimLine.positionCount = 2;
+            }
+
+            if (walkingLoop != null)
+            {
+                walkingLoop.playOnAwake = false;
+                walkingLoop.loop = true;
+            }
+
+            if (head == null || participantTrigger == null || mediator == null)
+                Debug.LogError("Sikinos Locomotion needs Head, Participant Trigger and a Locomotion Mediator.", this);
+        }
+
+        private void OnEnable()
+        {
+            triggerInput = participantTrigger != null ? participantTrigger.action : null;
+            modeInput = nextModeButton != null ? nextModeButton.action : null;
+            ownsTriggerInput = EnableIfNeeded(triggerInput);
+            ownsModeInput = EnableIfNeeded(modeInput);
+            StopCurrentMotion();
+            SetStatus();
+        }
+
+        private void OnDisable()
+        {
+            StopCurrentMotion();
+            if (ownsTriggerInput)
+                triggerInput.Disable();
+            if (ownsModeInput)
+                modeInput.Disable();
+        }
+
+        private static bool EnableIfNeeded(InputAction action)
+        {
+            if (action == null || action.enabled)
+                return false;
+
+            action.Enable();
+            return true;
+        }
+
+        public void SetMode(NavigationMode mode)
+        {
+            StopCurrentMotion();
+            ActiveMode = mode;
+            SetStatus();
+        }
+
+        public void SelectNextMode()
+        {
+            if (modeOrder.Length == 0)
+                return;
+
+            int index = Array.IndexOf(modeOrder, ActiveMode);
+            SetMode(modeOrder[(index + 1) % modeOrder.Length]);
+        }
+
+        private void Update()
+        {
+            if (!hasFocus || applicationPaused || head == null || triggerInput == null || mediator == null)
+                return;
+
+            if (modeInput != null && modeInput.WasPressedThisFrame())
+            {
+                SelectNextMode();
+                return;
+            }
+
+            bool held = triggerInput.IsPressed();
+            bool pressed = triggerArmed && triggerInput.WasPressedThisFrame();
+            if (!held)
+                triggerArmed = true;
+
+            steer = ActiveMode == NavigationMode.SlowSteering && triggerArmed && held;
+
+            bool aiming = ActiveMode == NavigationMode.FreeTeleport || ActiveMode == NavigationMode.StopTeleport ||
+                          (ActiveMode == NavigationMode.StopWalk && destinationStop < 0 && !routeStartPending);
+            if (aiming)
+            {
+                bool valid = UpdateAim(out Vector3 target, out int stop);
+                if (pressed && valid)
+                {
+                    if (ActiveMode == NavigationMode.StopWalk)
+                        RequestRoute(stop);
+                    else
+                    {
+                        teleportDestination = target;
+                        teleportPending = true;
+                    }
+                }
+            }
+            else
+            {
+                HideAim();
+                if (pressed && (ActiveMode == NavigationMode.AutomaticPath || ActiveMode == NavigationMode.StopWalk))
+                    ToggleRoute();
+            }
+
+            if (steer || routeMoving || routeStartPending || teleportPending)
+                QueueStep();
+            else if (!stepQueued)
+            {
+                speed = 0f;
+                SetWalkingAudio(false);
+                EndLocomotion();
+            }
+        }
+
+        private bool UpdateAim(out Vector3 target, out int stop)
+        {
+            target = default;
+            stop = -1;
+            if (aimOrigin == null)
+            {
+                HideAim();
+                return false;
+            }
+
+            Vector3 end = aimOrigin.position + aimOrigin.forward * aimRange;
+            bool valid = false;
+            if (Physics.Raycast(aimOrigin.position, aimOrigin.forward, out RaycastHit hit, aimRange,
+                    aimLayers.value, QueryTriggerInteraction.Collide))
+            {
+                end = hit.point;
+                if (ActiveMode == NavigationMode.FreeTeleport)
+                {
+                    target = hit.point;
+                    valid = !hit.collider.isTrigger && IsGroundLayer(hit.collider.gameObject.layer) &&
+                            IsWalkableSlope(hit.normal) && (!limitFreeTeleportToPath || IsInPath(target));
+                }
+                else
+                {
+                    SikinosPathStop marker = hit.collider.GetComponentInParent<SikinosPathStop>();
+                    valid = TryGetStopTarget(marker, out stop, out target);
+                }
+            }
+
+            if (aimLine != null)
+            {
+                aimLine.SetPosition(0, aimOrigin.position);
+                aimLine.SetPosition(1, end);
+                aimLine.startColor = valid ? validAimColor : invalidAimColor;
+                aimLine.endColor = aimLine.startColor;
+                aimLine.enabled = true;
+            }
+
+            if (validTargetReticle != null)
+            {
+                if (valid)
+                    validTargetReticle.position = target + Vector3.up * 0.02f;
+
+                validTargetReticle.gameObject.SetActive(valid);
+            }
+
+            return valid;
+        }
+
+        private bool TryGetStopTarget(SikinosPathStop marker, out int stop, out Vector3 target)
+        {
+            stop = -1;
+            target = default;
+            if (path == null || !path.TryProject(head.position, out _, out _, out float progress))
+                return false;
+
+            stop = path.FindStopIndex(marker);
+            if (stop < 1 || path.GetDistance(stop) <= progress + ArrivalTolerance)
+                return false;
+
+            if (onlyAllowNextStop && stop != path.FindNextStop(progress, ArrivalTolerance))
+                return false;
+
+            Vector3 point = path.GetPoint(stop);
+            return TryGround(point, point.y, out target);
+        }
+
+        private void ToggleRoute()
+        {
+            if (routeMoving || routeStartPending)
+            {
+                routeMoving = false;
+                routeStartPending = false;
+                speed = 0f;
+                blockedSeconds = 0f;
+                SetWalkingAudio(false);
+                SetStatus("Paused");
+            }
+            else if (destinationStop >= 0)
+            {
+                routeMoving = true;
+                SetStatus("Moving");
+            }
+            else if (ActiveMode == NavigationMode.AutomaticPath)
+            {
+                RequestRoute(-1);
+            }
+        }
+
+        private void RequestRoute(int stop)
+        {
+            requestedStop = stop;
+            routeStartPending = true;
+        }
+
+        private void BeginRoute(Vector3 feet)
+        {
+            routeStartPending = false;
+            if (path == null || !path.TryProject(feet, out joinPoint, out nextWaypoint, out float progress))
+            {
+                SetStatus("Route unavailable");
+                return;
+            }
+
+            float joinDistance = SikinosPath.PlanarDistance(feet, joinPoint);
+            if (joinDistance > maxPathJoinDistance)
+            {
+                SetStatus("Start closer to the path");
+                return;
+            }
+
+            destinationStop = requestedStop >= 0 ? requestedStop : path.FindNextStop(progress, ArrivalTolerance);
+            if (destinationStop < nextWaypoint || path.GetDistance(destinationStop) <= progress + ArrivalTolerance)
+            {
+                destinationStop = -1;
+                SetStatus("No stop ahead");
+                return;
+            }
+
+            joining = joinDistance > ArrivalTolerance;
+            blockedSeconds = 0f;
+            routeMoving = true;
+            SetStatus("Moving");
+        }
+
+        private void QueueStep()
+        {
+            if (stepQueued)
+                return;
+
+            if (locomotionState != LocomotionState.Moving && !TryStartLocomotionImmediately())
+                return;
+
+            stepTime = Mathf.Min(Time.deltaTime, 0.05f);
+            stepQueued = TryQueueTransformation(stepTransformation);
+        }
+
+        private void ApplyStep(XRMovableBody body)
+        {
+            if (!stepQueued)
+                return;
+
+            stepQueued = false;
+            if (!isActiveAndEnabled || !hasFocus || applicationPaused)
+                return;
+
+            if (teleportPending)
+            {
+                teleportPending = false;
+                teleport.targetPosition = teleportDestination;
+                teleport.Apply(body);
+                SetStatus("Arrived");
+                return;
+            }
+
+            Vector3 feet = body.GetBodyGroundWorldPosition();
+            if (routeStartPending)
+                BeginRoute(feet);
+
+            if (stepTime <= 0f)
+            {
+                SetWalkingAudio(false);
+                return;
+            }
+
+            bool moved = false;
+            if (steer)
+                moved = StepSteering(body, feet);
+            else if (routeMoving)
+                moved = StepRoute(body, feet);
+
+            SetWalkingAudio(moved);
+        }
+
+        private bool StepSteering(XRMovableBody body, Vector3 feet)
+        {
+            Vector3 direction = SikinosPath.Horizontal(head.forward);
+            if (direction.sqrMagnitude < 0.01f)
+            {
+                speed = 0f;
+                return false;
+            }
+
+            speed = Mathf.MoveTowards(speed, steeringSpeed, acceleration * stepTime);
+            Vector3 candidate = feet + direction.normalized * (speed * stepTime);
+            if (limitSteeringToPath && !IsInPath(candidate))
+            {
+                speed = 0f;
+                return false;
+            }
+
+            if (!TryMove(body, feet, candidate, out Vector3 after))
+            {
+                speed = 0f;
+                return false;
+            }
+
+            return SikinosPath.PlanarDistance(feet, after) > MinimumMotion;
+        }
+
+        private bool StepRoute(XRMovableBody body, Vector3 feet)
+        {
+            Vector3 target = joining ? joinPoint : path.GetPoint(nextWaypoint);
+            float distanceToTarget = SikinosPath.PlanarDistance(feet, target);
+            while (distanceToTarget <= ArrivalTolerance)
+            {
+                ReachRoutePoint();
+                if (!routeMoving)
+                    return false;
+
+                target = path.GetPoint(nextWaypoint);
+                distanceToTarget = SikinosPath.PlanarDistance(feet, target);
+            }
+
+            float remaining = distanceToTarget + path.GetDistance(destinationStop) - path.GetDistance(nextWaypoint);
+            if (joining)
+                remaining += SikinosPath.PlanarDistance(joinPoint, path.GetPoint(nextWaypoint));
+
+            float desiredSpeed = Mathf.Min(pathSpeed, Mathf.Sqrt(2f * braking * remaining));
+            speed = Mathf.MoveTowards(speed, desiredSpeed, (speed > desiredSpeed ? braking : acceleration) * stepTime);
+            if (speed * stepTime <= 0f)
+                return false;
+
+            Vector3 candidate = feet + SikinosPath.Horizontal(target - feet).normalized *
+                                Mathf.Min(distanceToTarget, speed * stepTime);
+            bool groundFound = TryMove(body, feet, candidate, out Vector3 after);
+            float distanceAfterMove = SikinosPath.PlanarDistance(after, target);
+            bool madeProgress = groundFound && distanceToTarget - distanceAfterMove > MinimumMotion;
+            blockedSeconds = madeProgress ? 0f : blockedSeconds + stepTime;
+            if (blockedSeconds >= BlockedTime)
+            {
+                routeMoving = false;
+                speed = 0f;
+                blockedSeconds = 0f;
+                SetStatus("Path blocked. Press again to retry.");
+                return false;
+            }
+
+            if (distanceAfterMove <= ArrivalTolerance)
+                ReachRoutePoint();
+
+            return routeMoving && SikinosPath.PlanarDistance(feet, after) > MinimumMotion;
+        }
+
+        private void ReachRoutePoint()
+        {
+            if (joining)
+                joining = false;
+            else if (nextWaypoint < destinationStop)
+                nextWaypoint++;
+            else
+            {
+                destinationStop = -1;
+                routeMoving = false;
+                speed = 0f;
+                SetStatus("Arrived at stop");
+            }
+        }
+
+        private bool TryMove(XRMovableBody body, Vector3 feet, Vector3 candidate, out Vector3 after)
+        {
+            after = feet;
+            if (!TryGround(candidate, feet.y, out Vector3 ground))
+                return false;
+
+            movement.motion = ground - feet;
+            movement.Apply(body);
+            after = body.GetBodyGroundWorldPosition();
+            return true;
+        }
+
+        private bool TryGround(Vector3 position, float referenceY, out Vector3 ground)
+        {
+            ground = default;
+            Vector3 start = new Vector3(position.x, referenceY + groundProbeUp, position.z);
+            if (!Physics.Raycast(start, Vector3.down, out RaycastHit hit,
+                    groundProbeUp + groundProbeDown, groundLayers.value, QueryTriggerInteraction.Ignore) ||
+                !IsWalkableSlope(hit.normal))
+                return false;
+
+            ground = hit.point;
+            return true;
+        }
+
+        private bool IsGroundLayer(int layer) => (groundLayers.value & (1 << layer)) != 0;
+
+        private bool IsWalkableSlope(Vector3 normal)
+        {
+            return Vector3.Dot(normal, Vector3.up) >= Mathf.Cos(maxSlope * Mathf.Deg2Rad);
+        }
+
+        private bool IsInPath(Vector3 point)
+        {
+            return path != null && path.TryProject(point, out Vector3 nearest, out _, out _) &&
+                   SikinosPath.PlanarDistance(point, nearest) <= pathHalfWidth;
+        }
+
+        private void HideAim()
+        {
+            if (aimLine != null)
+                aimLine.enabled = false;
+            if (validTargetReticle != null)
+                validTargetReticle.gameObject.SetActive(false);
+        }
+
+        private void SetWalkingAudio(bool moving)
+        {
+            if (walkingLoop == null)
+                return;
+
+            if (moving && walkingLoop.isActiveAndEnabled && walkingLoop.clip != null)
+            {
+                if (!walkingLoop.isPlaying)
+                    walkingLoop.Play();
+            }
+            else if (walkingLoop.isPlaying)
+            {
+                walkingLoop.Stop();
+            }
+        }
+
+        private void SetStatus(string detail = null)
+        {
+            if (debugText != null)
+                debugText.text = detail == null ? ActiveMode.ToString() : $"{ActiveMode} — {detail}";
+        }
+
+        private void StopCurrentMotion()
+        {
+            triggerArmed = false;
+            steer = false;
+            teleportPending = false;
+            routeStartPending = false;
+            routeMoving = false;
+            stepQueued = false;
+            destinationStop = -1;
+            speed = 0f;
+            blockedSeconds = 0f;
+            HideAim();
+            SetWalkingAudio(false);
+            EndLocomotion();
+        }
+
+        private void EndLocomotion()
+        {
+            if (mediator != null && isLocomotionActive)
+                TryEndLocomotion();
+        }
+
+        private void OnApplicationFocus(bool focused)
+        {
+            hasFocus = focused;
+            if (!focused)
+                StopCurrentMotion();
+        }
+
+        private void OnApplicationPause(bool paused)
+        {
+            applicationPaused = paused;
+            if (paused)
+                StopCurrentMotion();
+        }
+    }
+}
