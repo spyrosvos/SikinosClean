@@ -3,10 +3,17 @@ using Unity.VRTemplate;
 
 public class PlayerCheck : MonoBehaviour
 {
-    public VideoTimeScrubControl videoTimeScrubControl;
-    public GameObject VideoObject;
-    public bool PlayerInRange;
-    public bool VideoKeepsPlaying;
+    [Tooltip("Technically unnecessary.")]
+    [SerializeField] public VideoTimeScrubControl videoTimeScrubControl;
+    [SerializeField] public GameObject MediaObject;
+    [SerializeField] public bool PlayerInRange;
+    
+    [Tooltip("True when player is gazing. If the interaction doesn't need gazing leave as true")]
+    [SerializeField] public bool PlayerGazing; 
+    [SerializeField] public bool MediaKeepsPlaying;
+    public bool Visited = false; 
+    [Tooltip("If true, the player can trigger the video multiple times. If false, the video will only play once.")]   
+    [SerializeField] public bool MultipleVisitsAllowed = false;
     // Start is called once before the first execution of Update after the MonoBehaviour is created
     void Start()
     {
@@ -16,31 +23,66 @@ public class PlayerCheck : MonoBehaviour
     // Update is called once per frame
     void Update()
     {
-        
+        /*
+        if (MediaObject.activeSelf && !audioSource.isPlaying)
+        {
+            DeactivateVideo();
+        }
+        */
     }
     void OnTriggerEnter(Collider other)
     {
         if (other.CompareTag("Player"))
         {
             PlayerInRange = true;
-            VideoObject.SetActive(PlayerInRange); //dumb way to do it but I like it
+            Debug.Log("Trigger enter did playcheck");
+            VideoPlayCheck();
         }
     }
     void OnTriggerExit(Collider other)
     {
-        if (other.CompareTag("Player") && !VideoKeepsPlaying)
+        if (other.CompareTag("Player"))
         {
             PlayerInRange = false;
-            VideoObject.SetActive(PlayerInRange); //dumb way to do it but I like it
+            Debug.Log("Trigger exit did playcheck");
+            VideoPlayCheck();
         }
+    }
+    void VideoPlayCheck()
+    {
+        if (PlayerInRange && PlayerGazing)
+        {
+            if (!Visited || MultipleVisitsAllowed)
+            {
+                ActivateVideo();
+            }
+        }
+        else if (!MediaKeepsPlaying && MediaObject.activeSelf) 
+        {
+            DeactivateVideo();
+        }
+        
     }
 
     public void ActivateVideo()
     {
-        VideoObject.SetActive(true);
+        MediaObject.SetActive(true);
+        if (!MultipleVisitsAllowed)
+        {
+            Visited = true;
+        }
+        Debug.Log($"{name} activated",this);
     }
     public void DeactivateVideo()
     {
-        VideoObject.SetActive(false);
+        MediaObject.SetActive(false);
+        Debug.Log($"{name} deactivated",this);
+    }
+
+    public void SetPlayerGazing(bool gazing)
+    {
+        PlayerGazing = gazing;
+        Debug.Log("Gaze did playcheck");
+        VideoPlayCheck();
     }
 }
