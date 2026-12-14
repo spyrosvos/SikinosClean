@@ -76,6 +76,7 @@ namespace Sikinos
         private float stepTime;
 
         private bool steer;
+        private string steeringStatus;
         private bool teleportPending;
         private Vector3 teleportDestination;
         private bool routeStartPending;
@@ -111,8 +112,9 @@ namespace Sikinos
                 Debug.LogError("Sikinos Locomotion needs Head, Participant Trigger and a Locomotion Mediator.", this);
         }
 
-        private void OnEnable()
+        protected override void OnEnable()
         {
+            base.OnEnable();
             triggerInput = participantTrigger != null ? participantTrigger.action : null;
             modeInput = nextModeButton != null ? nextModeButton.action : null;
             ownsTriggerInput = EnableIfNeeded(triggerInput);
@@ -121,13 +123,14 @@ namespace Sikinos
             SetStatus();
         }
 
-        private void OnDisable()
+        protected override void OnDisable()
         {
             StopCurrentMotion();
             if (ownsTriggerInput)
                 triggerInput.Disable();
             if (ownsModeInput)
                 modeInput.Disable();
+            base.OnDisable();
         }
 
         private static bool EnableIfNeeded(InputAction action)
@@ -172,6 +175,8 @@ namespace Sikinos
                 triggerArmed = true;
 
             steer = ActiveMode == NavigationMode.SlowSteering && triggerArmed && held;
+            if (!steer)
+                SetSteeringStatus(null);
 
             bool aiming = ActiveMode == NavigationMode.FreeTeleport || ActiveMode == NavigationMode.StopTeleport ||
                           (ActiveMode == NavigationMode.StopWalk && destinationStop < 0 && !routeStartPending);
@@ -378,6 +383,15 @@ namespace Sikinos
                 moved = StepRoute(body, feet);
 
             SetWalkingAudio(moved);
+            if (steer)
+            {
+                if (!moved)
+                    SetSteeringStatus("Movement blocked");
+                else if (walkingLoop == null || !walkingLoop.isPlaying || walkingLoop.mute || walkingLoop.volume <= 0f)
+                    SetSteeringStatus("Walking - check AudioSource");
+                else
+                    SetSteeringStatus("Walking");
+            }
         }
 
         private bool StepSteering(XRMovableBody body, Vector3 feet)
@@ -527,6 +541,16 @@ namespace Sikinos
             }
         }
 
+        // Avoid rebuilding the headset label every frame while the trigger is held.
+        private void SetSteeringStatus(string detail)
+        {
+            if (steeringStatus == detail)
+                return;
+
+            steeringStatus = detail;
+            SetStatus(detail);
+        }
+
         private void SetStatus(string detail = null)
         {
             if (debugText != null)
@@ -537,6 +561,7 @@ namespace Sikinos
         {
             triggerArmed = false;
             steer = false;
+            SetSteeringStatus(null);
             teleportPending = false;
             routeStartPending = false;
             routeMoving = false;
