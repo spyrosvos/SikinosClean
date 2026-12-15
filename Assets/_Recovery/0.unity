@@ -321,9 +321,9 @@ AudioSource:
   m_audioClip: {fileID: 0}
   m_Resource: {fileID: 8300000, guid: eb120f81b3d2f294a802ac731a5066b5, type: 3}
   m_PlayOnAwake: 0
-  m_Volume: 0.3
+  m_Volume: 0.5
   m_Pitch: 1
-  Loop: 0
+  Loop: 1
   Mute: 0
   Spatialize: 0
   SpatializePostEffects: 0
@@ -2390,7 +2390,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!23 &74412585804008823
 MeshRenderer:
   m_ObjectHideFlags: 0
@@ -2866,7 +2866,7 @@ MonoBehaviour:
   m_SphereCastDistanceBuffer: -0.05
   m_SphereCastLayerMask:
     serializedVersion: 2
-    m_Bits: 51
+    m_Bits: 115
   m_SphereCastTriggerInteraction: 1
   m_OnGravityLockChanged:
     m_PersistentCalls:
@@ -4175,7 +4175,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!114 &1476061164753642542
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -12092,7 +12092,7 @@ CharacterController:
   m_SlopeLimit: 45
   m_StepOffset: 0.5
   m_SkinWidth: 0.08
-  m_MinMoveDistance: 0.001
+  m_MinMoveDistance: 0
   m_Center: {x: 0, y: 0.76072, z: 0}
 --- !u!1 &6237513019788969088
 GameObject:
@@ -12527,7 +12527,7 @@ MonoBehaviour:
   aimOrigin: {fileID: 8718302445753519189}
   participantTrigger: {fileID: 2796033289631216928, guid: 5b48a53643791cc4db7874ab9a55e5d6, type: 3}
   nextModeButton: {fileID: 8626949696155488918, guid: 5b48a53643791cc4db7874ab9a55e5d6, type: 3}
-  initialMode: 0
+  initialMode: 1
   modeOrder: 000000000100000002000000030000000400000005000000
   aimLayers:
     serializedVersion: 2
@@ -12537,7 +12537,7 @@ MonoBehaviour:
     m_Bits: 64
   aimRange: 15
   limitFreeTeleportToPath: 1
-  limitSteeringToPath: 1
+  limitSteeringToPath: 0
   pathHalfWidth: 0.75
   onlyAllowNextStop: 1
   maxSlope: 30
