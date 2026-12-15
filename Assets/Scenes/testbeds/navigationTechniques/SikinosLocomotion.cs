@@ -36,10 +36,14 @@ namespace Sikinos
         [SerializeField] private LayerMask aimLayers;
         [SerializeField] private LayerMask groundLayers;
         [SerializeField, Min(0.1f)] private float aimRange = 15f;
+        [Tooltip("Maximum straight ray length for StopTeleport and StopWalk, in metres.")]
+        [SerializeField, Min(0.1f)] private float stopAimRange = 25f;
         [SerializeField] private bool limitFreeTeleportToPath = true;
         [SerializeField] private bool limitSteeringToPath = true;
         [SerializeField, Min(0.05f)] private float pathHalfWidth = 0.75f;
         [SerializeField] private bool onlyAllowNextStop = true;
+        [Tooltip("Ignore small body shifts around a reached stop, in metres. Also defines when you are already at the start.")]
+        [SerializeField, Min(0.05f)] private float stopRadius = 0.6f;
         [SerializeField, Range(0f, 85f)] private float maxSlope = 30f;
 
         [Header("Free teleport - XR Template projectile")]
@@ -69,6 +73,9 @@ namespace Sikinos
 
         private const int MaxArcSamples = 100;
         private readonly Vector3[] aimPoints = new Vector3[MaxArcSamples];
+        private readonly RaycastHit[] stopHits = new RaycastHit[16];
+        private string aimHint;
+        private int hintWaypoint = -1;
         private Transform reticle;
         private InputDevice aimingDevice;
         private bool previewValid;
@@ -94,6 +101,8 @@ namespace Sikinos
         private string steeringStatus;
         private bool teleportPending;
         private Vector3 teleportDestination;
+        private int teleportStop = -1;
+        private int lastReachedStop = -1;
         private bool routeStartPending;
         private int requestedStop;
         private bool routeMoving;
@@ -258,6 +267,7 @@ namespace Sikinos
             else
             {
                 teleportDestination = previewPosition;
+                teleportStop = previewStop;
                 teleportPending = true;
             }
         }
@@ -327,14 +337,8 @@ namespace Sikinos
 
             // Distant stop markers can be beyond the range of the projectile.
             count = 2;
-            aimPoints[1] = start + forward * aimRange;
-            if (!Physics.Raycast(start, forward, out RaycastHit hit, aimRange,
-                    aimLayers.value, QueryTriggerInteraction.Collide))
-                return false;
-
-            aimPoints[1] = hit.point;
-            var marker = hit.collider.GetComponentInParent<SikinosPathStop>();
-            return TryGetStopTarget(marker, out stop, out target);
+            aimPoints[1] = start + forward * stopAimRange;
+            return TraceStop(start, forward, out stop, out target);
         }
 
         private bool TraceArc(Vector3 origin, Vector3 forward, out int count, out RaycastHit hit)
@@ -370,22 +374,73 @@ namespace Sikinos
             return false;
         }
 
-        private bool TryGetStopTarget(SikinosPathStop marker, out int stop, out Vector3 target)
+        private bool TraceStop(Vector3 start, Vector3 forward, out int stop, out Vector3 target)
         {
             stop = -1;
             target = default;
-            if (path == null || !path.TryProject(head.position, out _, out _, out float progress))
+            if (!TryPlanRoute(head.position, out Vector3 nearest, out _, out int nextStop))
+            {
+                SetAimHint("Route unavailable");
                 return false;
+            }
+            if (nextStop < 0)
+            {
+                SetAimHint("End of path");
+                return false;
+            }
+            if (ActiveMode == NavigationMode.StopWalk &&
+                SikinosPath.PlanarDistance(head.position, nearest) > maxPathJoinDistance)
+            {
+                SetAimHint("Start closer to the path");
+                return false;
+            }
 
-            stop = path.FindStopIndex(marker);
-            if (stop < 1 || path.GetDistance(stop) <= progress + ArrivalTolerance)
-                return false;
+            // A marker at the user's feet can surround or obscure the hand. Skip only
+            // visited markers. Hits are unordered and ordinary obstacles still block.
+            RaycastHit[] hits = stopHits;
+            int count = Physics.RaycastNonAlloc(start, forward, hits, stopAimRange,
+                aimLayers.value, QueryTriggerInteraction.Collide);
+            if (count == hits.Length)
+            {
+                hits = Physics.RaycastAll(start, forward, stopAimRange, aimLayers.value, QueryTriggerInteraction.Collide);
+                count = hits.Length;
+            }
+            float closest = float.PositiveInfinity;
+            for (int i = 0; i < count; ++i)
+            {
+                if (hits[i].distance >= closest)
+                    continue;
+                int index = path.FindStopIndex(hits[i].collider.GetComponentInParent<SikinosPathStop>());
+                if (index >= 0 && index < nextStop)
+                    continue;
 
-            if (onlyAllowNextStop && stop != path.FindNextStop(progress, ArrivalTolerance))
+                closest = hits[i].distance;
+                aimPoints[1] = hits[i].point;
+                stop = index;
+            }
+            if (stop < 0 || (onlyAllowNextStop && stop != nextStop))
+            {
+                if (onlyAllowNextStop)
+                    SetAimHint("Aim at stop", nextStop);
+                else
+                    SetAimHint("Aim at a stop ahead");
                 return false;
+            }
 
             Vector3 point = path.GetPoint(stop);
-            return TryGround(point, point.y, out target);
+            bool valid = TryGround(point, point.y, out target);
+            SetAimHint(valid ? "Stop" : "Check ground at stop", stop);
+            return valid;
+        }
+
+        private void SetAimHint(string hint, int waypoint = -1)
+        {
+            if (hint == aimHint && waypoint == hintWaypoint)
+                return;
+
+            aimHint = hint;
+            hintWaypoint = waypoint;
+            SetStatus(waypoint < 0 ? hint : $"{hint} {path.GetStopNumber(waypoint)}");
         }
 
         private void ToggleRoute()
@@ -416,10 +471,41 @@ namespace Sikinos
             routeStartPending = true;
         }
 
+        // Use the same notion of progress for the aiming preview and actual walking.
+        private bool TryPlanRoute(Vector3 position, out Vector3 nearest, out int firstWaypoint, out int nextStop)
+        {
+            nearest = default;
+            firstWaypoint = nextStop = -1;
+            if (path == null || !path.TryProject(position, out nearest, out firstWaypoint, out float progress))
+                return false;
+
+            if (lastReachedStop >= 0 && SikinosPath.PlanarDistance(position, path.GetPoint(lastReachedStop)) <= stopRadius)
+            {
+                // A head shift while waiting must not send us back to the same stop.
+                nearest = position;
+                firstWaypoint = lastReachedStop + 1;
+                progress = path.GetDistance(lastReachedStop);
+            }
+            else if (progress == 0f)
+            {
+                // Projection clamps the approach to the start. Give it negative
+                // progress so the first waypoint can itself be a destination.
+                float approach = SikinosPath.PlanarDistance(position, nearest);
+                if (approach > stopRadius)
+                {
+                    firstWaypoint = 0;
+                    progress = -approach;
+                }
+            }
+
+            nextStop = path.FindNextStop(progress, ArrivalTolerance);
+            return true;
+        }
+
         private void BeginRoute(Vector3 feet)
         {
             routeStartPending = false;
-            if (path == null || !path.TryProject(feet, out joinPoint, out nextWaypoint, out float progress))
+            if (!TryPlanRoute(feet, out joinPoint, out nextWaypoint, out int nextStop))
             {
                 SetStatus("Route unavailable");
                 return;
@@ -432,15 +518,15 @@ namespace Sikinos
                 return;
             }
 
-            destinationStop = requestedStop >= 0 ? requestedStop : path.FindNextStop(progress, ArrivalTolerance);
-            if (destinationStop < nextWaypoint || path.GetDistance(destinationStop) <= progress + ArrivalTolerance)
+            destinationStop = requestedStop >= 0 ? requestedStop : nextStop;
+            if (nextStop < 0 || destinationStop < nextStop || (onlyAllowNextStop && destinationStop != nextStop))
             {
                 destinationStop = -1;
-                SetStatus("No stop ahead");
+                SetStatus(nextStop < 0 ? "End of path" : "Select stop again");
                 return;
             }
 
-            joining = joinDistance > ArrivalTolerance;
+            joining = nextWaypoint != 0 && joinDistance > ArrivalTolerance;
             blockedSeconds = 0f;
             routeMoving = true;
             SetStatus("Moving");
@@ -472,6 +558,7 @@ namespace Sikinos
                 teleportPending = false;
                 teleport.targetPosition = teleportDestination;
                 teleport.Apply(body);
+                lastReachedStop = teleportStop;
                 SetStatus("Arrived");
                 return;
             }
@@ -582,6 +669,7 @@ namespace Sikinos
                 nextWaypoint++;
             else
             {
+                lastReachedStop = destinationStop;
                 destinationStop = -1;
                 routeMoving = false;
                 speed = 0f;
@@ -631,6 +719,8 @@ namespace Sikinos
         {
             aimingDevice = null;
             previewValid = false;
+            if (aimHint != null)
+                SetAimHint(null);
             if (aimLine != null)
                 aimLine.enabled = false;
             if (reticle != null)

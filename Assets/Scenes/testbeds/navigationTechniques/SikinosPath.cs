@@ -85,7 +85,7 @@ namespace Sikinos
 
         public int FindNextStop(float distance, float tolerance)
         {
-            for (int i = 1; i < stops.Length; i++)
+            for (int i = 0; i < stops.Length; i++)
             {
                 if (stops[i] != null && distances[i] > distance + tolerance)
                     return i;
@@ -97,6 +97,15 @@ namespace Sikinos
         public int FindStopIndex(SikinosPathStop stop)
         {
             return stop != null ? System.Array.IndexOf(stops, stop) : -1;
+        }
+
+        public int GetStopNumber(int waypoint)
+        {
+            int number = 0;
+            for (int i = 0; i <= waypoint; ++i)
+                if (stops[i] != null)
+                    ++number;
+            return number;
         }
 
         internal static Vector3 Horizontal(Vector3 value)
