@@ -12527,7 +12527,7 @@ MonoBehaviour:
   aimOrigin: {fileID: 8718302445753519189}
   participantTrigger: {fileID: 2796033289631216928, guid: 5b48a53643791cc4db7874ab9a55e5d6, type: 3}
   nextModeButton: {fileID: 8626949696155488918, guid: 5b48a53643791cc4db7874ab9a55e5d6, type: 3}
-  initialMode: 1
+  initialMode: 0
   modeOrder: 000000000100000002000000030000000400000005000000
   aimLayers:
     serializedVersion: 2
