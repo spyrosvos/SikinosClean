@@ -1085,7 +1085,7 @@ Transform:
   m_GameObject: {fileID: 1279552200}
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
-  m_LocalPosition: {x: -9.93, y: 2.03, z: 15.44}
+  m_LocalPosition: {x: -11.21, y: 2.03, z: 14.42}
   m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children:
@@ -12554,10 +12554,10 @@ MonoBehaviour:
   braking: 1.4
   groundProbeUp: 0.35
   groundProbeDown: 0.6
-  maxPathJoinDistance: 4
+  maxPathJoinDistance: 10
   requireWalkingTrigger: 0
   minimumArmSwing: 0.05
-  swingsToStart: 3
+  swingsToStart: 2
   swingStopDelay: 0.26
   aimLine: {fileID: 6520291404496095134}
   validTargetReticle: {fileID: 8568544637412148623, guid: 893219773891c784ab469a39151879b4, type: 3}
