@@ -2,6 +2,7 @@ using System;
 using TMPro;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.SceneManagement;
 using UnityEngine.XR.Interaction.Toolkit.Locomotion;
 
 namespace Sikinos
@@ -36,8 +37,10 @@ namespace Sikinos
         [SerializeField] private LayerMask aimLayers;
         [SerializeField] private LayerMask groundLayers;
         [SerializeField, Min(0.1f)] private float aimRange = 15f;
-        [Tooltip("Maximum straight ray length for StopTeleport and StopWalk, in metres.")]
+        [Tooltip("Straight ray length for StopTeleport and StopWalk, in metres.")]
         [SerializeField, Min(0.1f)] private float stopAimRange = 25f;
+        [Tooltip("Extend the ray when skipping waypoints leaves the next active stop beyond Stop Aim Range.")]
+        [SerializeField] private bool extendRangeToNextStop = true;
         [SerializeField] private bool limitFreeTeleportToPath = true;
         [SerializeField] private bool limitSteeringToPath = true;
         [SerializeField, Min(0.05f)] private float pathHalfWidth = 0.75f;
@@ -68,6 +71,7 @@ namespace Sikinos
         [SerializeField] private Transform validTargetReticle;
         [SerializeField] private Color validAimColor = Color.green;
         [SerializeField] private Color invalidAimColor = Color.red;
+        [SerializeField] private Color stopHighlightColor = Color.green;
         [SerializeField] private TMP_Text debugText;
         [SerializeField] private AudioSource walkingLoop;
 
@@ -89,8 +93,12 @@ namespace Sikinos
         private DelegateXRBodyTransformation stepTransformation;
         private InputAction triggerInput;
         private InputAction modeInput;
+        private InputAction restartInput;
         private bool ownsTriggerInput;
         private bool ownsModeInput;
+        private bool ownsRestartInput;
+        private bool restartArmed;
+        private bool restarting;
         private bool triggerArmed;
         private bool hasFocus = true;
         private bool applicationPaused;
@@ -151,8 +159,13 @@ namespace Sikinos
             base.OnEnable();
             triggerInput = participantTrigger != null ? participantTrigger.action : null;
             modeInput = nextModeButton != null ? nextModeButton.action : null;
+            // Resolve the new binding from the existing Testbed map so previously
+            // saved scenes do not need a new serialized action reference.
+            restartInput = (modeInput?.actionMap ?? triggerInput?.actionMap)?.FindAction("RestartScene");
             ownsTriggerInput = EnableIfNeeded(triggerInput);
             ownsModeInput = EnableIfNeeded(modeInput);
+            ownsRestartInput = EnableIfNeeded(restartInput);
+            restartArmed = false;
             StopCurrentMotion();
             SetStatus();
         }
@@ -164,6 +177,8 @@ namespace Sikinos
                 triggerInput.Disable();
             if (ownsModeInput)
                 modeInput.Disable();
+            if (ownsRestartInput)
+                restartInput.Disable();
             base.OnDisable();
         }
 
@@ -192,8 +207,47 @@ namespace Sikinos
             SetMode(modeOrder[(index + 1) % modeOrder.Length]);
         }
 
+        private void RestartScene()
+        {
+            restartArmed = false;
+            StopCurrentMotion();
+            var scene = SceneManager.GetActiveScene();
+            if (string.IsNullOrEmpty(scene.path))
+            {
+                SetStatus("Save the scene before restarting");
+                return;
+            }
+
+            SetStatus("Restarting");
+#if UNITY_EDITOR
+            // NavigationTest can be open in Play Mode without being in the build.
+            restarting = UnityEditor.SceneManagement.EditorSceneManager.LoadSceneAsyncInPlayMode(
+                scene.path, new LoadSceneParameters(LoadSceneMode.Single)) != null;
+#else
+            restarting = scene.buildIndex >= 0 && scene.buildIndex < SceneManager.sceneCountInBuildSettings &&
+                         SceneManager.LoadSceneAsync(scene.buildIndex, LoadSceneMode.Single) != null;
+#endif
+            if (!restarting)
+                SetStatus("Restart unavailable");
+        }
+
         private void Update()
         {
+            if (restarting)
+                return;
+
+            if (hasFocus && !applicationPaused && restartInput != null && restartInput.enabled)
+            {
+                // Require a release after loading, including when Y is held across scenes.
+                if (restartArmed && restartInput.WasPressedThisFrame())
+                {
+                    RestartScene();
+                    return;
+                }
+                if (!restartInput.IsPressed())
+                    restartArmed = true;
+            }
+
             if (!hasFocus || applicationPaused || head == null || triggerInput == null ||
                 !triggerInput.enabled || mediator == null)
             {
@@ -291,6 +345,8 @@ namespace Sikinos
             }
 
             previewValid = TraceAim(out int count, out previewPosition, out previewStop, out Vector3 normal);
+            if (path != null && (ActiveMode == NavigationMode.StopTeleport || ActiveMode == NavigationMode.StopWalk))
+                path.HighlightTarget(previewValid ? previewStop : -1, stopHighlightColor);
             if (aimLine != null)
             {
                 aimLine.positionCount = count;
@@ -380,29 +436,40 @@ namespace Sikinos
             target = default;
             if (!TryPlanRoute(head.position, out Vector3 nearest, out _, out int nextStop))
             {
+                if (path != null)
+                    path.HideTargets();
                 SetAimHint("Route unavailable");
                 return false;
             }
             if (nextStop < 0)
             {
+                path.HideTargets();
                 SetAimHint("End of path");
                 return false;
             }
             if (ActiveMode == NavigationMode.StopWalk &&
                 SikinosPath.PlanarDistance(head.position, nearest) > maxPathJoinDistance)
             {
+                path.HideTargets();
                 SetAimHint("Start closer to the path");
                 return false;
             }
 
-            // A marker at the user's feet can surround or obscure the hand. Skip only
-            // visited markers. Hits are unordered and ordinary obstacles still block.
+            // Show targets before raycasting so a newly revealed sphere is selectable
+            // on the first frame. Keep the same filters for release confirmation.
+            path.ShowTargets(nextStop, onlyAllowNextStop);
+            float range = extendRangeToNextStop
+                ? path.RangeToCoverStop(nextStop, start, stopAimRange)
+                : stopAimRange;
+            aimPoints[1] = start + forward * range;
+
+            // Hits are unordered. Ignore inactive markers but keep world occlusion.
             RaycastHit[] hits = stopHits;
-            int count = Physics.RaycastNonAlloc(start, forward, hits, stopAimRange,
+            int count = Physics.RaycastNonAlloc(start, forward, hits, range,
                 aimLayers.value, QueryTriggerInteraction.Collide);
             if (count == hits.Length)
             {
-                hits = Physics.RaycastAll(start, forward, stopAimRange, aimLayers.value, QueryTriggerInteraction.Collide);
+                hits = Physics.RaycastAll(start, forward, range, aimLayers.value, QueryTriggerInteraction.Collide);
                 count = hits.Length;
             }
             float closest = float.PositiveInfinity;
@@ -410,15 +477,20 @@ namespace Sikinos
             {
                 if (hits[i].distance >= closest)
                     continue;
-                int index = path.FindStopIndex(hits[i].collider.GetComponentInParent<SikinosPathStop>());
-                if (index >= 0 && index < nextStop)
+                Collider collider = hits[i].collider;
+                var marker = collider.GetComponentInParent<SikinosPathStop>();
+                int index = path.FindStopIndex(marker);
+                if (index < 0 && (collider.gameObject.layer == path.StopTargetLayer ||
+                                  (marker != null && !marker.isActiveAndEnabled)))
+                    continue;
+                if (index >= 0 && !path.IsAllowedStop(index, nextStop, onlyAllowNextStop))
                     continue;
 
                 closest = hits[i].distance;
                 aimPoints[1] = hits[i].point;
                 stop = index;
             }
-            if (stop < 0 || (onlyAllowNextStop && stop != nextStop))
+            if (stop < 0)
             {
                 if (onlyAllowNextStop)
                     SetAimHint("Aim at stop", nextStop);
@@ -519,7 +591,7 @@ namespace Sikinos
             }
 
             destinationStop = requestedStop >= 0 ? requestedStop : nextStop;
-            if (nextStop < 0 || destinationStop < nextStop || (onlyAllowNextStop && destinationStop != nextStop))
+            if (!path.IsAllowedStop(destinationStop, nextStop, onlyAllowNextStop))
             {
                 destinationStop = -1;
                 SetStatus(nextStop < 0 ? "End of path" : "Select stop again");
@@ -556,6 +628,11 @@ namespace Sikinos
             if (teleportPending)
             {
                 teleportPending = false;
+                if (teleportStop >= 0 && !path.IsStop(teleportStop))
+                {
+                    SetStatus("Stop disabled");
+                    return;
+                }
                 teleport.targetPosition = teleportDestination;
                 teleport.Apply(body);
                 lastReachedStop = teleportStop;
@@ -619,6 +696,23 @@ namespace Sikinos
 
         private bool StepRoute(XRMovableBody body, Vector3 feet)
         {
+            // An instructor can switch off a stop during the walk. Only automatic
+            // movement may continue to a different destination without a new choice.
+            if (!path.IsStop(destinationStop))
+            {
+                destinationStop = ActiveMode == NavigationMode.AutomaticPath
+                    ? path.FindNextStop(path.GetDistance(destinationStop), ArrivalTolerance)
+                    : -1;
+                if (destinationStop < 0)
+                {
+                    routeMoving = false;
+                    speed = 0f;
+                    blockedSeconds = 0f;
+                    SetStatus(ActiveMode == NavigationMode.AutomaticPath ? "End of path" : "Stop disabled");
+                    return false;
+                }
+            }
+
             Vector3 target = joining ? joinPoint : path.GetPoint(nextWaypoint);
             float distanceToTarget = SikinosPath.PlanarDistance(feet, target);
             while (distanceToTarget <= ArrivalTolerance)
@@ -719,6 +813,8 @@ namespace Sikinos
         {
             aimingDevice = null;
             previewValid = false;
+            if (path != null)
+                path.HideTargets();
             if (aimHint != null)
                 SetAimHint(null);
             if (aimLine != null)
