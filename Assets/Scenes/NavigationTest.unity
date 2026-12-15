@@ -1391,7 +1391,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!4 &1424215319
 Transform:
   m_ObjectHideFlags: 0
@@ -4175,7 +4175,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 0
+  m_IsActive: 1
 --- !u!114 &1476061164753642542
 MonoBehaviour:
   m_ObjectHideFlags: 0
@@ -4665,9 +4665,9 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: 64d299502104b064388841ec2adf6def, type: 3}
   m_Name: 
   m_EditorClassIdentifier: 
-  m_Target: {fileID: 5668689709288697210}
-  m_AimTargetObject: {fileID: 2449787133233113347}
-  m_UseLocalSpace: 0
+  m_Target: {fileID: 2042913251}
+  m_AimTargetObject: {fileID: 0}
+  m_UseLocalSpace: 1
   m_AngleStabilization: 20
   m_PositionStabilization: 0.25
 --- !u!4 &1821977127776305004
@@ -9917,8 +9917,8 @@ MonoBehaviour:
   m_RayInteractor: {fileID: 0}
   m_NearFarInteractor: {fileID: 8877177980513020102}
   m_TeleportInteractor: {fileID: 1424215322}
-  m_TeleportMode: {fileID: 1263111715868034790, guid: c348712bda248c246b8c49b3db54643f, type: 3}
-  m_TeleportModeCancel: {fileID: 737890489006591557, guid: c348712bda248c246b8c49b3db54643f, type: 3}
+  m_TeleportMode: {fileID: 0}
+  m_TeleportModeCancel: {fileID: 0}
   m_Turn: {fileID: 1010738217276881514, guid: c348712bda248c246b8c49b3db54643f, type: 3}
   m_SnapTurn: {fileID: -7374733323251553461, guid: c348712bda248c246b8c49b3db54643f, type: 3}
   m_Move: {fileID: 6972639530819350904, guid: c348712bda248c246b8c49b3db54643f, type: 3}
@@ -10549,7 +10549,7 @@ GameObject:
   m_Icon: {fileID: 0}
   m_NavMeshLayer: 0
   m_StaticEditorFlags: 0
-  m_IsActive: 1
+  m_IsActive: 0
 --- !u!33 &5232385153844680558
 MeshFilter:
   m_ObjectHideFlags: 0
@@ -11132,8 +11132,8 @@ MonoBehaviour:
   m_RayInteractor: {fileID: 0}
   m_NearFarInteractor: {fileID: 0}
   m_TeleportInteractor: {fileID: 0}
-  m_TeleportMode: {fileID: -8061240218431744966, guid: c348712bda248c246b8c49b3db54643f, type: 3}
-  m_TeleportModeCancel: {fileID: 2307464322626738743, guid: c348712bda248c246b8c49b3db54643f, type: 3}
+  m_TeleportMode: {fileID: 0}
+  m_TeleportModeCancel: {fileID: 0}
   m_Turn: {fileID: -6493913391331992944, guid: c348712bda248c246b8c49b3db54643f, type: 3}
   m_SnapTurn: {fileID: -8525429354371678379, guid: c348712bda248c246b8c49b3db54643f, type: 3}
   m_Move: {fileID: -8198699208435500284, guid: c348712bda248c246b8c49b3db54643f, type: 3}
@@ -12283,7 +12283,7 @@ MonoBehaviour:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1470279098866480754}
-  m_Enabled: 1
+  m_Enabled: 0
   m_EditorHideFlags: 0
   m_Script: {fileID: 11500000, guid: 75b29b6c6428c984a8a73ffc2d58063b, type: 3}
   m_Name: 
@@ -12406,8 +12406,8 @@ LineRenderer:
   m_PrefabInstance: {fileID: 0}
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1717954562066946111}
-  m_Enabled: 1
-  m_CastShadows: 1
+  m_Enabled: 0
+  m_CastShadows: 0
   m_ReceiveShadows: 1
   m_DynamicOccludee: 1
   m_StaticShadowCaster: 0
@@ -12424,7 +12424,7 @@ LineRenderer:
   m_RenderingLayerMask: 1
   m_RendererPriority: 0
   m_Materials:
-  - {fileID: 2100000, guid: 2f2ac8a1a250b9f46880c3ab86daf240, type: 2}
+  - {fileID: 10306, guid: 0000000000000000f000000000000000, type: 0}
   m_StaticBatchInfo:
     firstSubMesh: 0
     subMeshCount: 0
@@ -12447,18 +12447,16 @@ LineRenderer:
   m_SortingLayer: 0
   m_SortingOrder: 0
   m_MaskInteraction: 0
-  m_Positions:
-  - {x: 0, y: 0, z: 0}
-  - {x: 1, y: 0, z: 0}
+  m_Positions: []
   m_Parameters:
     serializedVersion: 3
-    widthMultiplier: 1
+    widthMultiplier: 0.01
     widthCurve:
       serializedVersion: 2
       m_Curve:
       - serializedVersion: 3
         time: 0
-        value: 0.020833358
+        value: 1
         inSlope: 0
         outSlope: 0
         tangentMode: 0
@@ -12505,7 +12503,7 @@ LineRenderer:
     textureScale: {x: 1, y: 1}
     shadowBias: 0.5
     generateLightingData: 0
-  m_UseWorldSpace: 0
+  m_UseWorldSpace: 1
   m_Loop: 0
   m_ApplyActiveColorSpace: 1
 --- !u!114 &6520291404496095135
@@ -12531,7 +12529,7 @@ MonoBehaviour:
   modeOrder: 000000000100000002000000030000000400000005000000
   aimLayers:
     serializedVersion: 2
-    m_Bits: 192
+    m_Bits: 193
   groundLayers:
     serializedVersion: 2
     m_Bits: 64
@@ -12541,6 +12539,12 @@ MonoBehaviour:
   pathHalfWidth: 0.75
   onlyAllowNextStop: 1
   maxSlope: 30
+  arcVelocity: 10
+  arcAcceleration: 9.8
+  additionalGroundHeight: 0.1
+  additionalFlightTime: 0.5
+  arcSamples: 50
+  reticleOffset: 0.02
   steeringSpeed: 0.7
   pathSpeed: 0.7
   acceleration: 1
@@ -12550,8 +12554,8 @@ MonoBehaviour:
   maxPathJoinDistance: 4
   aimLine: {fileID: 6520291404496095134}
   validTargetReticle: {fileID: 8568544637412148623, guid: 893219773891c784ab469a39151879b4, type: 3}
-  validAimColor: {r: 0, g: 1, b: 0, a: 1}
-  invalidAimColor: {r: 1, g: 0, b: 0, a: 1}
+  validAimColor: {r: 0.1254902, g: 0.5882353, b: 0.9529412, a: 0.5882353}
+  invalidAimColor: {r: 1, g: 0, b: 0, a: 0.5882353}
   debugText: {fileID: 196233943}
   walkingLoop: {fileID: 54177126}
 --- !u!23 &6525682784578467852
@@ -13897,13 +13901,13 @@ MonoBehaviour:
   m_EditorClassIdentifier: 
   m_Mediator: {fileID: 6640002711098013769}
   m_TransformationPriority: 0
-  m_TurnAmount: 45
+  m_TurnAmount: 30
   m_DebounceTime: 0.5
   m_EnableTurnLeftRight: 1
-  m_EnableTurnAround: 1
+  m_EnableTurnAround: 0
   m_DelayTime: 0
   m_LeftHandTurnInput:
-    m_InputSourceMode: 2
+    m_InputSourceMode: 0
     m_InputAction:
       m_Name: Left Hand Snap Turn
       m_Type: 0

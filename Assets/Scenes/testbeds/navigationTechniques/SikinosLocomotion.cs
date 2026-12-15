@@ -42,6 +42,14 @@ namespace Sikinos
         [SerializeField] private bool onlyAllowNextStop = true;
         [SerializeField, Range(0f, 85f)] private float maxSlope = 30f;
 
+        [Header("Free teleport - XR Template projectile")]
+        [SerializeField, Min(0.1f)] private float arcVelocity = 10f;
+        [SerializeField, Min(0.1f)] private float arcAcceleration = 9.8f;
+        [SerializeField, Min(0f)] private float additionalGroundHeight = 0.1f;
+        [SerializeField, Min(0f)] private float additionalFlightTime = 0.5f;
+        [SerializeField, Range(3, MaxArcSamples)] private int arcSamples = 50;
+        [SerializeField, Min(0f)] private float reticleOffset = 0.02f;
+
         [Header("Continuous movement")]
         [SerializeField, Min(0.01f)] private float steeringSpeed = 0.7f;
         [SerializeField, Min(0.01f)] private float pathSpeed = 0.7f;
@@ -59,6 +67,13 @@ namespace Sikinos
         [SerializeField] private TMP_Text debugText;
         [SerializeField] private AudioSource walkingLoop;
 
+        private const int MaxArcSamples = 100;
+        private readonly Vector3[] aimPoints = new Vector3[MaxArcSamples];
+        private Transform reticle;
+        private InputDevice aimingDevice;
+        private bool previewValid;
+        private Vector3 previewPosition;
+        private int previewStop;
         private const float ArrivalTolerance = 0.015f;
         private const float MinimumMotion = 0.00005f;
         private const float BlockedTime = 0.35f;
@@ -99,7 +114,17 @@ namespace Sikinos
             if (aimLine != null)
             {
                 aimLine.useWorldSpace = true;
-                aimLine.positionCount = 2;
+                aimLine.positionCount = 0;
+                aimLine.enabled = false;
+            }
+
+            // The Starter Assets reticle is a prefab. Never move or toggle the asset itself.
+            if (validTargetReticle != null)
+            {
+                reticle = validTargetReticle.gameObject.scene.IsValid()
+                    ? validTargetReticle
+                    : Instantiate(validTargetReticle, transform, false);
+                reticle.gameObject.SetActive(false);
             }
 
             if (walkingLoop != null)
@@ -160,8 +185,13 @@ namespace Sikinos
 
         private void Update()
         {
-            if (!hasFocus || applicationPaused || head == null || triggerInput == null || mediator == null)
+            if (!hasFocus || applicationPaused || head == null || triggerInput == null ||
+                !triggerInput.enabled || mediator == null)
+            {
+                if (aimingDevice != null || steer || routeMoving || stepQueued)
+                    StopCurrentMotion();
                 return;
+            }
 
             if (modeInput != null && modeInput.WasPressedThisFrame())
             {
@@ -178,28 +208,12 @@ namespace Sikinos
             if (!steer)
                 SetSteeringStatus(null);
 
-            bool aiming = ActiveMode == NavigationMode.FreeTeleport || ActiveMode == NavigationMode.StopTeleport ||
-                          (ActiveMode == NavigationMode.StopWalk && destinationStop < 0 && !routeStartPending);
-            if (aiming)
-            {
-                bool valid = UpdateAim(out Vector3 target, out int stop);
-                if (pressed && valid)
-                {
-                    if (ActiveMode == NavigationMode.StopWalk)
-                        RequestRoute(stop);
-                    else
-                    {
-                        teleportDestination = target;
-                        teleportPending = true;
-                    }
-                }
-            }
-            else
-            {
-                HideAim();
-                if (pressed && (ActiveMode == NavigationMode.AutomaticPath || ActiveMode == NavigationMode.StopWalk))
-                    ToggleRoute();
-            }
+            bool pickingTarget = ActiveMode == NavigationMode.FreeTeleport || ActiveMode == NavigationMode.StopTeleport ||
+                                 (ActiveMode == NavigationMode.StopWalk && destinationStop < 0 && !routeStartPending);
+            if (pickingTarget)
+                HandleAimInput(held, pressed);
+            else if (pressed && (ActiveMode == NavigationMode.AutomaticPath || ActiveMode == NavigationMode.StopWalk))
+                ToggleRoute();
 
             if (steer || routeMoving || routeStartPending || teleportPending)
                 QueueStep();
@@ -211,53 +225,149 @@ namespace Sikinos
             }
         }
 
-        private bool UpdateAim(out Vector3 target, out int stop)
+        private void HandleAimInput(bool held, bool pressed)
         {
-            target = default;
-            stop = -1;
-            if (aimOrigin == null)
+            if (pressed && held)
+            {
+                aimingDevice = triggerInput.activeControl?.device;
+                previewValid = false;
+            }
+
+            if (aimingDevice == null)
+                return;
+
+            if (!CanAim() || (held && triggerInput.activeControl?.device != aimingDevice))
             {
                 HideAim();
-                return false;
+                return;
             }
 
-            Vector3 end = aimOrigin.position + aimOrigin.forward * aimRange;
-            bool valid = false;
-            if (Physics.Raycast(aimOrigin.position, aimOrigin.forward, out RaycastHit hit, aimRange,
-                    aimLayers.value, QueryTriggerInteraction.Collide))
+            if (held)
+                return;
+
+            // Confirm only a displayed, still valid destination. A quick tap without a
+            // preview, a discarded action or a lost controller must never cause a jump.
+            bool confirm = previewValid && triggerInput.WasReleasedThisFrame() &&
+                           TraceAim(out _, out _, out int stop, out _) && stop == previewStop;
+            HideAim();
+            if (!confirm)
+                return;
+
+            if (ActiveMode == NavigationMode.StopWalk)
+                RequestRoute(previewStop);
+            else
             {
-                end = hit.point;
-                if (ActiveMode == NavigationMode.FreeTeleport)
-                {
-                    target = hit.point;
-                    valid = !hit.collider.isTrigger && IsGroundLayer(hit.collider.gameObject.layer) &&
-                            IsWalkableSlope(hit.normal) && (!limitFreeTeleportToPath || IsInPath(target));
-                }
-                else
-                {
-                    SikinosPathStop marker = hit.collider.GetComponentInParent<SikinosPathStop>();
-                    valid = TryGetStopTarget(marker, out stop, out target);
-                }
+                teleportDestination = previewPosition;
+                teleportPending = true;
+            }
+        }
+
+        private bool CanAim()
+        {
+            return aimOrigin != null && aimOrigin.gameObject.activeInHierarchy &&
+                   aimingDevice != null && aimingDevice.added && aimingDevice.enabled &&
+                   (!(aimingDevice is TrackedDevice tracked) || tracked.isTracked.isPressed);
+        }
+
+        // Draw after the body transformer so a snap turn also updates the arc this frame.
+        private void LateUpdate()
+        {
+            if (aimingDevice == null)
+                return;
+            if (!CanAim() || !triggerInput.IsPressed())
+            {
+                HideAim();
+                return;
             }
 
+            previewValid = TraceAim(out int count, out previewPosition, out previewStop, out Vector3 normal);
             if (aimLine != null)
             {
-                aimLine.SetPosition(0, aimOrigin.position);
-                aimLine.SetPosition(1, end);
-                aimLine.startColor = valid ? validAimColor : invalidAimColor;
+                aimLine.positionCount = count;
+                for (int i = 0; i < count; ++i)
+                    aimLine.SetPosition(i, aimPoints[i]);
+                aimLine.startColor = previewValid ? validAimColor : invalidAimColor;
                 aimLine.endColor = aimLine.startColor;
                 aimLine.enabled = true;
             }
 
-            if (validTargetReticle != null)
-            {
-                if (valid)
-                    validTargetReticle.position = target + Vector3.up * 0.02f;
+            if (reticle == null)
+                return;
 
-                validTargetReticle.gameObject.SetActive(valid);
+            if (previewValid)
+            {
+                Vector3 forward = Vector3.ProjectOnPlane(head.forward, normal);
+                if (forward.sqrMagnitude < 0.0001f)
+                    forward = Vector3.ProjectOnPlane(transform.forward, normal);
+                reticle.SetPositionAndRotation(previewPosition + normal * reticleOffset,
+                    Quaternion.LookRotation(forward, normal));
+            }
+            if (reticle.gameObject.activeSelf != previewValid)
+                reticle.gameObject.SetActive(previewValid);
+        }
+
+        private bool TraceAim(out int count, out Vector3 target, out int stop, out Vector3 normal)
+        {
+            Vector3 start = aimOrigin.position;
+            Vector3 forward = aimOrigin.forward;
+            aimPoints[0] = start;
+            target = default;
+            normal = Vector3.up;
+            stop = -1;
+            if (ActiveMode == NavigationMode.FreeTeleport)
+            {
+                if (!TraceArc(start, forward, out count, out RaycastHit ground))
+                    return false;
+
+                target = ground.point;
+                normal = ground.normal;
+                return IsGroundLayer(ground.collider.gameObject.layer) && IsWalkableSlope(normal) &&
+                       (!limitFreeTeleportToPath || IsInPath(target));
             }
 
-            return valid;
+            // Distant stop markers can be beyond the range of the projectile.
+            count = 2;
+            aimPoints[1] = start + forward * aimRange;
+            if (!Physics.Raycast(start, forward, out RaycastHit hit, aimRange,
+                    aimLayers.value, QueryTriggerInteraction.Collide))
+                return false;
+
+            aimPoints[1] = hit.point;
+            var marker = hit.collider.GetComponentInParent<SikinosPathStop>();
+            return TryGetStopTarget(marker, out stop, out target);
+        }
+
+        private bool TraceArc(Vector3 origin, Vector3 forward, out int count, out RaycastHit hit)
+        {
+            // Same flight time and sampling as XRI Projectile Curve, with our own
+            // path checks. The first solid hit terminates both the physics and the line.
+            float gravity = Mathf.Max(0.1f, arcAcceleration);
+            Vector3 velocity = forward * arcVelocity;
+            float height = Mathf.Abs(origin.y - transform.position.y) + additionalGroundHeight;
+            float duration = (velocity.y + Mathf.Sqrt(velocity.y * velocity.y + 2f * gravity * height)) /
+                             gravity + additionalFlightTime;
+            int samples = Mathf.Clamp(arcSamples, 3, MaxArcSamples);
+            float interval = duration / (samples - 1);
+            count = 1;
+            hit = default;
+            for (int i = 1; i < samples; ++i)
+            {
+                float t = i * interval;
+                Vector3 offset = velocity * t + Vector3.down * (0.5f * gravity * t * t);
+                bool atLimit = offset.sqrMagnitude >= aimRange * aimRange;
+                Vector3 end = origin + (atLimit ? offset.normalized * aimRange : offset);
+                Vector3 previous = aimPoints[count - 1];
+                // Ignore the trigger spheres used to select stops in the other modes.
+                if (Physics.Linecast(previous, end, out hit, aimLayers.value, QueryTriggerInteraction.Ignore))
+                {
+                    aimPoints[count++] = hit.point;
+                    return true;
+                }
+                aimPoints[count++] = end;
+                if (atLimit)
+                    break;
+            }
+            return false;
         }
 
         private bool TryGetStopTarget(SikinosPathStop marker, out int stop, out Vector3 target)
@@ -519,10 +629,12 @@ namespace Sikinos
 
         private void HideAim()
         {
+            aimingDevice = null;
+            previewValid = false;
             if (aimLine != null)
                 aimLine.enabled = false;
-            if (validTargetReticle != null)
-                validTargetReticle.gameObject.SetActive(false);
+            if (reticle != null)
+                reticle.gameObject.SetActive(false);
         }
 
         private void SetWalkingAudio(bool moving)
