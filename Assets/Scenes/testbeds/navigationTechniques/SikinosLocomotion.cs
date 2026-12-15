@@ -17,7 +17,8 @@ namespace Sikinos
             AutomaticPath,
             StopTeleport,
             StopWalk,
-            RoomScale
+            RoomScale,
+            WalkingInPlace
         }
 
         [Header("Scene and input")]
@@ -30,7 +31,8 @@ namespace Sikinos
         [SerializeField] private NavigationMode[] modeOrder =
         {
             NavigationMode.FreeTeleport, NavigationMode.SlowSteering, NavigationMode.AutomaticPath,
-            NavigationMode.StopTeleport, NavigationMode.StopWalk, NavigationMode.RoomScale
+            NavigationMode.StopTeleport, NavigationMode.StopWalk, NavigationMode.RoomScale,
+            NavigationMode.WalkingInPlace
         };
 
         [Header("Targeting")]
@@ -65,6 +67,16 @@ namespace Sikinos
         [SerializeField, Min(0.05f)] private float groundProbeUp = 0.35f;
         [SerializeField, Min(0.05f)] private float groundProbeDown = 0.6f;
         [SerializeField, Min(0.05f)] private float maxPathJoinDistance = 1f;
+
+        [Header("Walking in place - arm swing")]
+        [Tooltip("Require the right trigger as well as alternating arm motion. Release to stop immediately.")]
+        [SerializeField] private bool requireWalkingTrigger;
+        [Tooltip("Minimum opposite travel of each hand per stroke, in metres.")]
+        [SerializeField, Range(0.025f, 0.15f)] private float minimumArmSwing = 0.05f;
+        [Tooltip("How many alternating strokes are needed to start. Three filters out a single reach and return.")]
+        [SerializeField, Range(2, 5)] private int swingsToStart = 3;
+        [Tooltip("Seconds of quiet allowed at the end of a swing before stopping.")]
+        [SerializeField, Range(0.15f, 0.5f)] private float swingStopDelay = 0.26f;
 
         [Header("Feedback")]
         [SerializeField] private LineRenderer aimLine;
@@ -105,6 +117,7 @@ namespace Sikinos
         private bool stepQueued;
         private float stepTime;
 
+        private readonly SikinosArmSwing armSwing = new SikinosArmSwing();
         private bool steer;
         private string steeringStatus;
         private bool teleportPending;
@@ -126,6 +139,16 @@ namespace Sikinos
         protected override void Awake()
         {
             base.Awake();
+            // Existing NavigationTest scenes have the original six entries serialized.
+            // Append at runtime only for the original order, leaving custom lists intact.
+            bool originalOrder = modeOrder.Length == 6;
+            for (int i = 0; originalOrder && i < modeOrder.Length; ++i)
+                originalOrder = modeOrder[i] == (NavigationMode)i;
+            if (originalOrder)
+            {
+                Array.Resize(ref modeOrder, modeOrder.Length + 1);
+                modeOrder[modeOrder.Length - 1] = NavigationMode.WalkingInPlace;
+            }
             stepTransformation = new DelegateXRBodyTransformation(ApplyStep);
             ActiveMode = initialMode;
             if (aimLine != null)
@@ -248,10 +271,12 @@ namespace Sikinos
                     restartArmed = true;
             }
 
-            if (!hasFocus || applicationPaused || head == null || triggerInput == null ||
-                !triggerInput.enabled || mediator == null)
+            bool walkingMode = ActiveMode == NavigationMode.WalkingInPlace;
+            bool triggerAvailable = triggerInput != null && triggerInput.enabled;
+            if (!hasFocus || applicationPaused || head == null || mediator == null ||
+                (!triggerAvailable && (!walkingMode || requireWalkingTrigger)))
             {
-                if (aimingDevice != null || steer || routeMoving || stepQueued)
+                if (aimingDevice != null || steer || routeMoving || stepQueued || armSwing.Tracking)
                     StopCurrentMotion();
                 return;
             }
@@ -262,13 +287,14 @@ namespace Sikinos
                 return;
             }
 
-            bool held = triggerInput.IsPressed();
-            bool pressed = triggerArmed && triggerInput.WasPressedThisFrame();
+            bool held = triggerAvailable && triggerInput.IsPressed();
+            bool pressed = triggerArmed && triggerAvailable && triggerInput.WasPressedThisFrame();
             if (!held)
                 triggerArmed = true;
 
-            steer = ActiveMode == NavigationMode.SlowSteering && triggerArmed && held;
-            if (!steer)
+            steer = walkingMode ? UpdateArmSwing(triggerArmed && held)
+                                : ActiveMode == NavigationMode.SlowSteering && triggerArmed && held;
+            if (!walkingMode && !steer)
                 SetSteeringStatus(null);
 
             bool pickingTarget = ActiveMode == NavigationMode.FreeTeleport || ActiveMode == NavigationMode.StopTeleport ||
@@ -286,6 +312,24 @@ namespace Sikinos
                 SetWalkingAudio(false);
                 EndLocomotion();
             }
+        }
+
+        private bool UpdateArmSwing(bool triggerHeld)
+        {
+            if (requireWalkingTrigger && !triggerHeld)
+            {
+                armSwing.Reset();
+                SetSteeringStatus("Hold trigger and swing arms");
+                return false;
+            }
+
+            if (Time.deltaTime <= 0f)
+                armSwing.Reset();
+            else if (armSwing.Update(Time.unscaledDeltaTime, minimumArmSwing, swingsToStart, swingStopDelay))
+                return true;
+
+            SetSteeringStatus(armSwing.Tracking ? "Swing arms alternately" : "Check headset and controllers");
+            return false;
         }
 
         private void HandleAimInput(bool held, bool pressed)
@@ -857,6 +901,7 @@ namespace Sikinos
 
         private void StopCurrentMotion()
         {
+            armSwing.Reset();
             triggerArmed = false;
             steer = false;
             SetSteeringStatus(null);
